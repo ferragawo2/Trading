@@ -4200,11 +4200,14 @@ function startAccumulatorAlgo(){
   if(!Number.isFinite(aim)||aim<=0||!Number.isFinite(maxLoss)||maxLoss<=0){$("algoLiveText").textContent="Set a profit aim and max loss greater than zero.";return;}
   if(tradeBalance===null||!Number.isFinite(Number(tradeBalance))||!tradeBalanceUpdatedAt||Date.now()-tradeBalanceUpdatedAt>30000){if(algoStartAwaitingBalance)return;algoStartAwaitingBalance=true;algoStartBalanceAccountId=String(activeTradeAccount.account_id);$("algoLiveText").textContent="Refreshing live Deriv balance before starting…";try{algoStartBalanceRequestId=String(tradeSend({balance:1},"algo-start-balance"));if(algoStartBalanceTimer)clearTimeout(algoStartBalanceTimer);algoStartBalanceTimer=setTimeout(()=>{if(!algoStartAwaitingBalance)return;algoStartAwaitingBalance=false;algoStartBalanceRequestId=null;algoStartBalanceAccountId=null;algoStartBalanceTimer=null;$("algoLiveText").textContent="Deriv did not return a fresh balance yet. Check the account connection and tap Start again.";renderAlgoDashboard();},12000);}catch(error){algoStartAwaitingBalance=false;algoStartBalanceRequestId=null;algoStartBalanceAccountId=null;$("algoLiveText").textContent="Could not refresh the Deriv balance: "+error.message;}return;}
   const maxExposure=stake*symbols.length;
-  if(Number(tradeBalance)+1e-9<maxExposure){$("algoLiveText").textContent="Balance too low for maximum simultaneous exposure of "+maxExposure.toFixed(2)+" "+activeTradeAccount.currency+" across "+symbols.length+" instrument(s).";return;}
+  // Watch All must not require enough cash to open every instrument simultaneously.
+  // Each individual entry is checked against the live available balance and reserved exposure.
+  if(Number(tradeBalance)+1e-9<stake){$("algoLiveText").textContent="Balance too low for one contract at the configured stake of "+stake.toFixed(2)+" "+activeTradeAccount.currency+".";return;}
   if(!activeTradeAccount.is_virtual){
     const accepted=window.confirm("REAL ACCOUNT · AUTOMATED ACCUMULATOR TRADING\n\n"+(scope==="all"?"WATCH ALL · "+symbols.length+" instruments":symbols[0])+
       "\nGrowth rates per instrument: "+rates.map(rate=>Math.round(rate*100)+"%").join(", ")+"\nStake per contract: "+stake.toFixed(2)+" "+activeTradeAccount.currency+
-      "\nMaximum simultaneous stake exposure: "+maxExposure.toFixed(2)+" "+activeTradeAccount.currency+
+      "\nPotential exposure if every instrument opens at once: "+maxExposure.toFixed(2)+" "+activeTradeAccount.currency+
+      "\nActual entries are individually limited by available balance; signals may be skipped while funds are reserved by open contracts."+
       "\n\nOnly one live or pending contract is allowed per instrument. Each contract can lose its full stake. After a loss, recovery may stake the full available balance, can continue beyond the configured Max Loss, and may lose the remaining account funds. Start Algo?");
     if(!accepted)return;
   }
