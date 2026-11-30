@@ -337,7 +337,7 @@ test('a fresh tracker must observe a completed run before it can match or arm an
   assert.equal(tracker.snapshot().state, engine.STATES.WAITING_FOR_MATCH);
 
   // The following run must reach exactly the pre-entry count before arming.
-  assert.deepEqual(tracker.observeCount(14, 'second-observed-run'), []);
+  assert.deepEqual(tracker.observeCount(14, 'second-observed-run').map(action => action.type), ['PREPARE_QUOTE']);
   assert.equal(tracker.snapshot().state, engine.STATES.WAITING_FOR_MATCH);
   assert.deepEqual(tracker.observeCount(15, 'second-observed-run').map(action => action.type), ['ARM_ENTRY']);
   assert.equal(tracker.snapshot().state, engine.STATES.ARMED);
