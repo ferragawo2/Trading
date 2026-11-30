@@ -3670,16 +3670,16 @@ function handleAlgoContractUpdate(contract,message){
   record.lastContractSpotTime=tracker.lastContractSpotTime;
   record.closeWhenSellable=snap.closeWhenSellable;
   record.closeRequested=snap.closeRequested;
-  const normalizedProfit=window.DerivAccumulatorAlgoEngine.normalizeContractProfit(contract,record.lastProfit);
+  const normalizedProfit=window.DerivAccumulatorAlgoEngine.normalizeContractProfit(contract,null);
   if(normalizedProfit!==null)record.lastProfit=normalizedProfit;
   const contractStatus=String(contract.status||"").toLowerCase();
   const contractSettled=contract.is_sold===true||Number(contract.is_sold)===1||
     contract.is_expired===true||Number(contract.is_expired)===1||contract.is_open===false||
     ["won","lost","sold","expired"].includes(contractStatus);
-  record.status=contractSettled?(record.lastProfit===null?"SETTLED_PENDING_PNL":(contract.status||"SETTLED")):(contract.status||"OPEN");
+  record.status=contractSettled?(normalizedProfit===null?"SETTLED_PENDING_PNL":(contract.status||"SETTLED")):(contract.status||"OPEN");
   if(contractSettled){
     record.settlementSeen=true;
-    const settledProfit=record.lastProfit===null?null:Number(record.lastProfit);
+    const settledProfit=normalizedProfit===null?null:Number(normalizedProfit);
     saveTransactionHistoryRecord({
       source:"algo",symbol:record.symbol,stake:Number(record.stake),
       pnl:settledProfit,currency:contract.currency||algoConfig?.currency||activeTradeAccount?.currency||"",
