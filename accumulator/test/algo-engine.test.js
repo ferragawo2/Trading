@@ -122,6 +122,8 @@ test('an armed entry cannot be sent after the matching count has already arrived
   const actions = tracker.observeCount(16, 'match-run');
 
   assert.equal(actions[0].type, 'CANCEL_ARMED_ENTRY');
+  assert.equal(actions[0].watchStat, 16);
+  assert.equal(actions[0].observedStat, 16);
   assert.equal(tracker.snapshot().state, engine.STATES.WAITING_FOR_RUN_END);
   assert.equal(tracker.markBuySubmitted('late'), false);
 });
