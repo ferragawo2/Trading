@@ -32,6 +32,30 @@
     return values;
   }
 
+  // Deriv can send null while a contract is still settling. Never coerce null
+  // to zero: zero is a real, valid final P/L and must be distinguished from
+  // an unavailable value. Prefer the authoritative profit field, then derive
+  // P/L from final sale value minus purchase price when both are present.
+  function normalizeContractProfit(contract = {}, previousProfit = null) {
+    const readFinite = value => {
+      if (value === null || value === undefined || value === '') return null;
+      const number = typeof value === 'number' ? value : Number(value);
+      return Number.isFinite(number) ? number : null;
+    };
+    const direct = readFinite(contract.profit);
+    if (direct !== null) return direct;
+    const buyPrice = readFinite(contract.buy_price);
+    const sellPrice = readFinite(contract.sell_price);
+    if (buyPrice !== null && sellPrice !== null) return sellPrice - buyPrice;
+    const payout = readFinite(contract.payout);
+    if (buyPrice !== null && payout !== null && (contract.is_sold === true || Number(contract.is_sold) === 1 ||
+        contract.is_expired === true || Number(contract.is_expired) === 1 ||
+        contract.is_open === false || ['won', 'lost', 'sold', 'expired'].includes(String(contract.status || '').toLowerCase()))) {
+      return payout - buyPrice;
+    }
+    return readFinite(previousProfit);
+  }
+
   class Tracker {
     constructor({ symbol, growthRate, minExclusive = 15, maxExclusive = 45 } = {}) {
       if (!symbol || typeof symbol !== 'string') throw new TypeError('A market symbol is required.');
@@ -432,5 +456,6 @@
     buildStatsWatchQueue,
     isQualifyingWatchStat,
     normalizeTicksStayedIn,
+    normalizeContractProfit,
   });
 });
