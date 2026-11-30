@@ -270,3 +270,19 @@ test('Watch All stats queue starts each growth-rate wave across every instrument
   assert.ok(queue.every(job => job.retryCount === 0));
   assert.equal(new Set(queue.map(job => job.symbol + '|' + job.rate)).size, 27 * 5);
 });
+
+
+test('contract profit normalization distinguishes unavailable P/L from a real zero or loss', () => {
+  assert.equal(engine.normalizeContractProfit({ profit: null }), null);
+  assert.equal(engine.normalizeContractProfit({ profit: '' }), null);
+  assert.equal(engine.normalizeContractProfit({ profit: 0 }), 0);
+  assert.equal(engine.normalizeContractProfit({ profit: '0' }), 0);
+  assert.equal(engine.normalizeContractProfit({ profit: -1.25 }), -1.25);
+  assert.equal(engine.normalizeContractProfit({ profit: null }, -0.75), -0.75);
+});
+
+test('contract profit normalization derives final P/L only from final sale and buy values', () => {
+  assert.equal(engine.normalizeContractProfit({ buy_price: 2, sell_price: 0.5, is_sold: true }), -1.5);
+  assert.equal(engine.normalizeContractProfit({ buy_price: 2, payout: 3, is_sold: true }), 1);
+  assert.equal(engine.normalizeContractProfit({ buy_price: 2, payout: 3, is_open: true }), null);
+});
