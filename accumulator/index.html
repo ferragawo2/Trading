@@ -3292,8 +3292,11 @@ function loadAlgoContractRecords(){
 function algoOpenContractCount(){return Object.keys(algoContractsById).length;}
 function algoPendingBuyCount(){return Math.max(Object.keys(algoBuyRequests).length,Object.keys(algoPendingOrders).length);}
 function recalculateAlgoReservedStake(){
-  algoPendingStake=Object.values(algoBuyRequests).reduce((sum,meta)=>sum+Number(meta.stake||0),0)+
-    Object.values(algoConfirmedStakeReservations).reduce((sum,meta)=>sum+Number(meta.stake||0),0);
+  const pendingByIntent=new Map();
+  Object.values(algoPendingOrders).forEach(meta=>{if(meta?.intentId)pendingByIntent.set(String(meta.intentId),meta);});
+  Object.values(algoBuyRequests).forEach(meta=>{if(meta?.intentId)pendingByIntent.set(String(meta.intentId),meta);});
+  algoPendingStake=Array.from(pendingByIntent.values()).reduce((sum,meta)=>sum+Math.max(0,Number(meta.stake)||0),0)+
+    Object.values(algoConfirmedStakeReservations).reduce((sum,meta)=>sum+Math.max(0,Number(meta.stake)||0),0);
 }
 function requestAlgoBalanceRefresh(){
   if(!algoRunning||!algoConfig||!tradingSocket||tradingSocket.readyState!==WebSocket.OPEN)return false;
@@ -3667,10 +3670,16 @@ function handleAlgoContractUpdate(contract,message){
   record.lastContractSpotTime=tracker.lastContractSpotTime;
   record.closeWhenSellable=snap.closeWhenSellable;
   record.closeRequested=snap.closeRequested;
-  record.lastProfit=Number.isFinite(Number(contract.profit))?Number(contract.profit):record.lastProfit;
-  record.status=contract.status||"OPEN";
-  if(actions.some(action=>action.type==="CONTRACT_SETTLED")){
-    const settledProfit=Number(record.lastProfit);
+  const normalizedProfit=window.DerivAccumulatorAlgoEngine.normalizeContractProfit(contract,record.lastProfit);
+  if(normalizedProfit!==null)record.lastProfit=normalizedProfit;
+  const contractStatus=String(contract.status||"").toLowerCase();
+  const contractSettled=contract.is_sold===true||Number(contract.is_sold)===1||
+    contract.is_expired===true||Number(contract.is_expired)===1||contract.is_open===false||
+    ["won","lost","sold","expired"].includes(contractStatus);
+  record.status=contractSettled?(record.lastProfit===null?"SETTLED_PENDING_PNL":(contract.status||"SETTLED")):(contract.status||"OPEN");
+  if(contractSettled){
+    record.settlementSeen=true;
+    const settledProfit=record.lastProfit===null?null:Number(record.lastProfit);
     saveTransactionHistoryRecord({
       source:"algo",symbol:record.symbol,stake:Number(record.stake),
       pnl:settledProfit,currency:contract.currency||algoConfig?.currency||activeTradeAccount?.currency||"",
@@ -3678,26 +3687,35 @@ function handleAlgoContractUpdate(contract,message){
       ticks:Number(contract.tick_count??contract.ticks_count??record.ticksAfterEntry),
       timeLabel:new Date(Number(contract.date_start??(record.openedAt?record.openedAt/1000:Date.now()/1000))*1000).toLocaleString()
     });
-    if(Number.isFinite(settledProfit)){
-      algoSessionProfit+=settledProfit;
-      recordAlgoMoneyResult(settledProfit,record);
-      if(settledProfit>0)algoLog("WIN · +"+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||""),record.rate);
-      else if(settledProfit<0)algoLog("LOSS · "+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||""),record.rate);
-      const recovering=isAlgoRecoveryActive();
-      if(algoRunning&&algoConfig&&!recovering&&algoSessionProfit>=algoConfig.aim){stopAccumulatorAlgo("Profit aim reached · "+algoSessionProfit.toFixed(2)+" "+algoConfig.currency+" · automatic stop.");}
-      else if(algoRunning&&algoConfig&&!recovering&&algoSessionProfit<=-algoConfig.maxLoss){stopAccumulatorAlgo("Maximum loss reached · "+algoSessionProfit.toFixed(2)+" "+algoConfig.currency+" · automatic stop.");}
+    if(settledProfit!==null&&Number.isFinite(settledProfit)){
+      if(!record.pnlAccounted){
+        record.pnlAccounted=true;
+        algoSessionProfit+=settledProfit;
+        recordAlgoMoneyResult(settledProfit,record);
+        if(settledProfit>0)algoLog("WIN · +"+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||""),record.rate);
+        else if(settledProfit<0)algoLog("LOSS · "+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||""),record.rate);
+        const recovering=isAlgoRecoveryActive();
+        if(algoRunning&&algoConfig&&!recovering&&algoSessionProfit>=algoConfig.aim){stopAccumulatorAlgo("Profit aim reached · "+algoSessionProfit.toFixed(2)+" "+algoConfig.currency+" · automatic stop.");}
+        else if(algoRunning&&algoConfig&&!recovering&&algoSessionProfit<=-algoConfig.maxLoss){stopAccumulatorAlgo("Maximum loss reached · "+algoSessionProfit.toFixed(2)+" "+algoConfig.currency+" · automatic stop.");}
+      }
+      if(record.subscriptionId){try{tradeSend({forget:record.subscriptionId},"algo-forget");}catch{}}
+      delete algoContractsById[id];
+      saveAlgoContractRecords();
+      const reservation=algoConfirmedStakeReservations[id];
+      try{
+        const balanceRequestId=tradeSend({balance:1},"algo-balance-refresh");
+        if(reservation)reservation.refreshRequestId=String(balanceRequestId);
+      }catch(error){
+        algoLog("Could not refresh balance after settlement: "+error.message,record.rate);
+      }
+      recalculateAlgoReservedStake();
+    }else{
+      // Do not discard a settled contract whose final P/L is missing. Keep its
+      // subscription and persisted record so a later Deriv update can fill in
+      // the actual win/loss; its instrument remains blocked in the meantime.
+      algoLog("Contract "+id+" is settled but Deriv has not supplied final P/L yet; retaining it for reconciliation",record.rate);
+      saveAlgoContractRecords();
     }
-    if(record.subscriptionId){try{tradeSend({forget:record.subscriptionId},"algo-forget");}catch{}}
-    delete algoContractsById[id];
-    saveAlgoContractRecords();
-    const reservation=algoConfirmedStakeReservations[id];
-    try{
-      const balanceRequestId=tradeSend({balance:1},"algo-balance-refresh");
-      if(reservation)reservation.refreshRequestId=String(balanceRequestId);
-    }catch(error){
-      algoLog("Could not refresh balance after settlement: "+error.message,record.rate);
-    }
-    recalculateAlgoReservedStake();
   }else{
     saveAlgoContractRecords();
   }
@@ -3817,12 +3835,19 @@ function handleAlgoStatementResponse(message,requestMeta){
       setTimeout(()=>reconcilePendingAlgoOrders(requestMeta.accountId),3000);
       return;
     }
-    const liveRequest=algoBuyRequests[String(meta.requestId)];
-    if(liveRequest)delete algoBuyRequests[String(meta.requestId)];
-    removePendingAlgoOrder(meta);
-    const tracker=getAlgoTracker(meta.rate,meta.symbol);
-    if(tracker?.state==="BUY_PENDING")tracker.buyFailed("Deriv account statement contains no matching buy transaction");
-    algoLog("Deriv statement found no matching buy; pending entry cleared without retrying the signal",meta.rate);
+    // An absent statement row is not proof that Deriv rejected the buy:
+    // statement indexing and buy acknowledgements can arrive late. Keep the
+    // intent and tracker locked, retain the request ID for a late buy response,
+    // and continue reconciling. Only an explicit Deriv error may release it.
+    const requestKey=String(meta.requestId);
+    if(algoBuyRequests[requestKey])delete algoBuyRequests[requestKey];
+    algoLateBuyRequestIds[requestKey]=meta;
+    meta.reconciliationStatus="No statement match yet; awaiting late acknowledgement or explicit Deriv rejection";
+    meta.lastReconciledAt=Date.now();
+    saveAlgoPendingOrders();
+    recalculateAlgoReservedStake();
+    algoLog("No matching statement row yet; buy intent retained and instrument remains blocked until Deriv confirms or rejects it",meta.rate);
+    setTimeout(()=>reconcilePendingAlgoOrders(requestMeta.accountId),15000);
   });
   recalculateAlgoReservedStake();
   saveAlgoContractRecords();
@@ -3944,7 +3969,6 @@ function restoreAlgoContractsForAccount(accountId){
   loadAlgoContractRecords();
   loadAlgoPendingOrders();
   Object.values(algoContractsById).filter(record=>String(record.accountId)===String(accountId)).forEach(record=>{
-    const key=algoTrackerKey(record.symbol,record.rate);
     let tracker=getAlgoTracker(record.rate,record.symbol);
     if(!tracker){
       tracker=window.DerivAccumulatorAlgoEngine.createTracker({symbol:record.symbol,growthRate:Number(record.rate)});
@@ -3954,6 +3978,12 @@ function restoreAlgoContractsForAccount(accountId){
     tracker.restoreContract(record);
     subscribeAlgoContract(record);
   });
+  // Restore unresolved request IDs so a late buy acknowledgement is still
+  // recognized after a page refresh or reconnect.
+  Object.values(algoPendingOrders).filter(meta=>String(meta.accountId)===String(accountId)).forEach(meta=>{
+    if(meta.requestId)algoLateBuyRequestIds[String(meta.requestId)]=meta;
+  });
+  recalculateAlgoReservedStake();
   reconcilePendingAlgoOrders(accountId);
   renderAlgoDashboard();
 }
@@ -4353,8 +4383,17 @@ function saveTransactionHistoryRecord(record){
   if(!record||!record.contractId)return;
   const rows=loadTransactionHistory();
   const id=String(record.contractId);
-  if(rows.some(item=>String(item.contractId)===id))return;
-  rows.unshift({...record,contractId:id,savedAt:Date.now()});
+  const existingIndex=rows.findIndex(item=>String(item.contractId)===id);
+  const incomingPnl=record.pnl===null||record.pnl===undefined||record.pnl===""?null:Number(record.pnl);
+  const hasIncomingPnl=incomingPnl!==null&&Number.isFinite(incomingPnl);
+  if(existingIndex>=0){
+    const existing=rows[existingIndex];
+    const existingPnl=existing.pnl===null||existing.pnl===undefined||existing.pnl===""?null:Number(existing.pnl);
+    rows[existingIndex]={...existing,...record,contractId:id,savedAt:existing.savedAt||Date.now(),
+      pnl:hasIncomingPnl?incomingPnl:(Number.isFinite(existingPnl)?existingPnl:null)};
+  }else{
+    rows.unshift({...record,pnl:hasIncomingPnl?incomingPnl:null,contractId:id,savedAt:Date.now()});
+  }
   try{localStorage.setItem(TRANSACTION_HISTORY_STORAGE_KEY,JSON.stringify(rows.slice(0,500)));}catch(error){console.warn("Transaction history could not be saved:",error);}
   renderTransactionHistory();
 }
