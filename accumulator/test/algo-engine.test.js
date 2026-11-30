@@ -286,3 +286,34 @@ test('contract profit normalization derives final P/L only from final sale and b
   assert.equal(engine.normalizeContractProfit({ buy_price: 2, payout: 3, is_sold: true }), 1);
   assert.equal(engine.normalizeContractProfit({ buy_price: 2, payout: 3, is_open: true }), null);
 });
+
+
+test('Accumulator tick_passed is the authoritative two-tick exit counter', () => {
+  const tracker = trackerFor();
+  seedWatchStat(tracker, 16);
+  tracker.observeCount(15, 'match-run');
+  tracker.markBuySubmitted('tick-passed-buy');
+  tracker.confirmBuy('tick-passed-contract');
+
+  assert.deepEqual(tracker.observeContractUpdate({
+    contract_id: 'tick-passed-contract',
+    entry_spot_time: 1000,
+    current_spot_time: 1000,
+    tick_passed: 0,
+    is_valid_to_sell: false,
+  }), []);
+  assert.deepEqual(tracker.observeContractUpdate({
+    contract_id: 'tick-passed-contract',
+    current_spot_time: 1001,
+    tick_passed: 1,
+    is_valid_to_sell: false,
+  }), []);
+  const close = tracker.observeContractUpdate({
+    contract_id: 'tick-passed-contract',
+    current_spot_time: 1002,
+    tick_passed: 2,
+    is_valid_to_sell: true,
+  });
+  assert.equal(close[0].type, 'CLOSE_CONTRACT');
+  assert.equal(close[0].ticksAfterEntry, 2);
+});
