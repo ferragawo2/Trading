@@ -3547,14 +3547,23 @@ function trySubmitAlgoBuy(rate,symbol){
 function handleAlgoTrackerActions(rate,actions,symbol){
   const targetSymbol=String(symbol||algoConfig?.symbol||selectedSymbol||"");
   (actions||[]).forEach(action=>{
-    if(action.type==="PREPARE_QUOTE")requestAlgoQuote(rate,"Watch Stat "+action.watchStat+" · count "+action.count,targetSymbol);
+    if(action.type==="RUN_COMPLETED"){
+      const snap=getAlgoTracker(rate,targetSymbol)?.snapshot();
+      if(snap?.state==="WAITING_FOR_MATCH"&&snap.watchStat===action.stat){
+        algoLog(targetSymbol+" · RUN COMPLETED at "+action.stat+" · SAVED WATCH STAT "+action.stat+" · next run must reach exactly "+action.stat,rate);
+      }else{
+        algoLog(targetSymbol+" · RUN COMPLETED at "+action.stat+" · no new Watch Stat saved because the tracker was still managing a trade or pending buy",rate);
+      }
+    }else if(action.type==="PREPARE_QUOTE")requestAlgoQuote(rate,"Watch Stat "+action.watchStat+" · count "+action.count,targetSymbol);
     else if(action.type==="ARM_ENTRY"){
       algoLog(targetSymbol+" · Entry armed at "+action.count+"; preparing to enter before "+action.expectedEntryStat,rate);
       trySubmitAlgoBuy(rate,targetSymbol);
       if(getAlgoTracker(rate,targetSymbol)?.state==="ARMED")requestAlgoQuote(rate,"armed entry",targetSymbol);
     }else if(action.type==="CANCEL_ARMED_ENTRY"||action.type==="MISSED_ENTRY"){
       forgetAlgoQuote(rate,targetSymbol);
-      algoLog(action.type==="CANCEL_ARMED_ENTRY"?"Pending entry cancelled before execution":"Matching count missed; no late purchase",rate);
+      algoLog((action.type==="CANCEL_ARMED_ENTRY"?"ENTRY CANCELLED":"MATCH MISSED")+
+        " · saved Watch Stat "+(action.watchStat??"—")+" · observed stat "+(action.observedStat??"—")+
+        " · no late purchase",rate);
     }else if(action.type==="CLOSE_CONTRACT"){
       requestAlgoSell(action.contractId,rate,targetSymbol);
     }else if(action.type==="CONTRACT_SETTLED"){
