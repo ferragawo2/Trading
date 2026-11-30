@@ -2054,7 +2054,19 @@ function updateNativeStats(symbol,rate,raw){
   if(nativeHistory.length)history=nativeHistory;
   nativeStatsByKey[key]={current,history:history.slice(0,100),updatedAt:Date.now()};
   saveNativeStats();
-  if(algoRunning&&algoConfig&&isAlgoSymbolAllowed(symbol)){const tracker=getAlgoTracker(rate,symbol);if(tracker){const actions=tracker.observeCount(current);handleAlgoTrackerActions(Number(rate),actions,symbol);scheduleAlgoDashboardRender();}}
+  if(algoRunning&&algoConfig&&isAlgoSymbolAllowed(symbol)){
+    const tracker=getAlgoTracker(rate,symbol);
+    if(tracker){
+      const actions=tracker.observeCount(current);
+      if(tracker.contractId&&algoContractsById[String(tracker.contractId)]){
+        const record=algoContractsById[String(tracker.contractId)];
+        record.latestObservedStat=current;
+        record.latestObservedStatAt=Date.now();
+      }
+      handleAlgoTrackerActions(Number(rate),actions,symbol);
+      scheduleAlgoDashboardRender();
+    }
+  }
   if(symbol===selectedSymbol&&Number($("tradeGrowth")?.value||0.01)===Number(rate))renderNativeStats();
   if(symbol===selectedSymbol&&!algoRunning)scheduleAlgoDashboardRender();
 }
@@ -3514,7 +3526,8 @@ function trySubmitAlgoBuy(rate,symbol){
     const submittedAt=Date.now();
     const meta={
       requestId,rate:Number(rate),symbol:targetSymbol,accountId:algoConfig.accountId,
-      stake,watchStat:tracker.watchStat,signalCount:tracker.currentCount,
+      stake,watchStat:tracker.watchStat,triggerStat:tracker.watchStat,
+      signalCount:tracker.currentCount,preEntryCount:tracker.currentCount,
       sequenceNumber:tracker.sequenceNumber,submittedAt,
       intentId:String(algoConfig.accountId)+":"+String(requestId),
       quoteShortcode:quote.shortcode||"",quoteLongcode:quote.longcode||""
@@ -3523,7 +3536,9 @@ function trySubmitAlgoBuy(rate,symbol){
     algoPendingStake+=stake;
     setTimeout(()=>{if(algoPendingOrders[meta.intentId]&&tradingSocket?.readyState===WebSocket.OPEN)reconcilePendingAlgoOrders(meta.accountId);},12000);
     forgetAlgoQuote(rate,targetSymbol);
-    algoLog((recovery?"RECOVERY BUY":"Buy")+" submitted on "+targetSymbol+" at "+stake.toFixed(2)+" "+algoConfig.currency+" · Watch Stat "+tracker.watchStat,rate);
+    algoLog((recovery?"RECOVERY BUY":"Buy")+" submitted on "+targetSymbol+" at "+stake.toFixed(2)+" "+algoConfig.currency+
+      " · SAVED WATCH STAT "+tracker.watchStat+" · TRIGGER STAT "+tracker.watchStat+
+      " · PRE-ENTRY COUNT "+tracker.currentCount+" · RUN "+tracker.sequenceNumber,rate);
     renderAlgoDashboard();return true;
   }catch(error){
     tracker.buyFailed(error.message||"Could not send Deriv buy request");algoLog("Buy request failed: "+error.message,rate);renderAlgoDashboard();return false;
@@ -3664,6 +3679,18 @@ function handleAlgoContractUpdate(contract,message){
   }
   const actions=tracker.observeContractUpdate(contract);
   handleAlgoTrackerActions(record.rate,actions,record.symbol);
+  const entrySpot=contract.entry_spot??contract.entry_tick;
+  const exitSpot=contract.exit_spot??contract.exit_tick;
+  if(entrySpot!==null&&entrySpot!==undefined&&entrySpot!=="")record.entrySpot=String(entrySpot);
+  if(exitSpot!==null&&exitSpot!==undefined&&exitSpot!=="")record.exitSpot=String(exitSpot);
+  const entryTime=contract.entry_spot_time??contract.entry_tick_time;
+  const exitTime=contract.exit_spot_time??contract.exit_tick_time;
+  if(entryTime!==null&&entryTime!==undefined&&entryTime!==""&&Number.isFinite(Number(entryTime)))record.entrySpotTime=Number(entryTime);
+  if(exitTime!==null&&exitTime!==undefined&&exitTime!==""&&Number.isFinite(Number(exitTime)))record.exitSpotTime=Number(exitTime);
+  if(contract.tick_passed!==null&&contract.tick_passed!==undefined&&contract.tick_passed!==""&&Number.isInteger(Number(contract.tick_passed)))record.tickPassed=Number(contract.tick_passed);
+  if(Array.isArray(contract.tick_stream))record.tickStreamLength=contract.tick_stream.length;
+  if(!Number.isInteger(record.statAtEntry)&&Number.isInteger(tracker.currentCount))record.statAtEntry=tracker.currentCount;
+  if(Number.isInteger(tracker.currentCount))record.latestObservedStat=tracker.currentCount;
   const snap=tracker.snapshot();
   record.ticksAfterEntry=snap.ticksAfterEntry;
   record.entrySpotTime=tracker.entrySpotTime;
@@ -3684,7 +3711,16 @@ function handleAlgoContractUpdate(contract,message){
       source:"algo",symbol:record.symbol,stake:Number(record.stake),
       pnl:settledProfit,currency:contract.currency||algoConfig?.currency||activeTradeAccount?.currency||"",
       contractId:id,rate:Number(record.rate),
-      ticks:Number(contract.tick_count??contract.ticks_count??record.ticksAfterEntry),
+      ticks:Number(contract.tick_passed??contract.tick_count??contract.ticks_count??record.ticksAfterEntry),
+      watchStat:record.watchStat??null,triggerStat:record.triggerStat??record.watchStat??null,
+      signalCount:record.signalCount??record.preEntryCount??null,
+      statAtEntry:record.statAtEntry??record.statAtBuyConfirmation??null,
+      lossStat:(String(contract.status||"").toLowerCase()==="lost"||Number(settledProfit)<0)?(record.latestObservedStat??null):null,
+      lossTick:(String(contract.status||"").toLowerCase()==="lost"||Number(settledProfit)<0)
+        ?(Number.isInteger(record.tickPassed)?record.tickPassed:record.ticksAfterEntry):null,
+      entrySpot:record.entrySpot??null,exitSpot:record.exitSpot??null,
+      entrySpotTime:record.entrySpotTime??null,exitSpotTime:record.exitSpotTime??null,
+      contractStatus:contract.status||record.status,
       timeLabel:new Date(Number(contract.date_start??(record.openedAt?record.openedAt/1000:Date.now()/1000))*1000).toLocaleString()
     });
     if(settledProfit!==null&&Number.isFinite(settledProfit)){
@@ -3692,8 +3728,14 @@ function handleAlgoContractUpdate(contract,message){
         record.pnlAccounted=true;
         algoSessionProfit+=settledProfit;
         recordAlgoMoneyResult(settledProfit,record);
-        if(settledProfit>0)algoLog("WIN · +"+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||""),record.rate);
-        else if(settledProfit<0)algoLog("LOSS · "+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||""),record.rate);
+        if(settledProfit>0)algoLog("WIN · +"+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||"")+
+          " · Watch Stat "+(record.watchStat??"—")+" · trigger "+(record.triggerStat??record.watchStat??"—")+
+          " · entry stat "+(record.statAtEntry??record.statAtBuyConfirmation??"—")+" · entry spot "+(record.entrySpot??"—"),record.rate);
+        else if(settledProfit<0)algoLog("LOSS · "+settledProfit.toFixed(2)+" "+(algoConfig?.currency||activeTradeAccount?.currency||"")+
+          " · WATCH STAT "+(record.watchStat??"—")+" · TRIGGER STAT "+(record.triggerStat??record.watchStat??"—")+
+          " · PRE-ENTRY COUNT "+(record.signalCount??"—")+" · LAST OBSERVED LOSS STAT "+(record.latestObservedStat??"—")+
+          " · LOSS TICK "+(Number.isInteger(record.tickPassed)?record.tickPassed:(record.ticksAfterEntry??"—"))+
+          " · ENTRY SPOT "+(record.entrySpot??"—")+" · EXIT SPOT "+(record.exitSpot??"—"),record.rate);
         const recovering=isAlgoRecoveryActive();
         if(algoRunning&&algoConfig&&!recovering&&algoSessionProfit>=algoConfig.aim){stopAccumulatorAlgo("Profit aim reached · "+algoSessionProfit.toFixed(2)+" "+algoConfig.currency+" · automatic stop.");}
         else if(algoRunning&&algoConfig&&!recovering&&algoSessionProfit<=-algoConfig.maxLoss){stopAccumulatorAlgo("Maximum loss reached · "+algoSessionProfit.toFixed(2)+" "+algoConfig.currency+" · automatic stop.");}
@@ -3795,9 +3837,13 @@ function handleAlgoStatementResponse(message,requestMeta){
 
     const record={
       contractId,rate:Number(meta.rate),symbol:meta.symbol,accountId:meta.accountId,
-      stake:Number(meta.stake),watchStat:Number(meta.watchStat),signalCount:Number(meta.signalCount),
+      stake:Number(meta.stake),watchStat:Number(meta.watchStat),triggerStat:meta.triggerStat??Number(meta.watchStat),
+      signalCount:Number(meta.signalCount),preEntryCount:meta.preEntryCount??Number(meta.signalCount),
+      sequenceNumber:meta.sequenceNumber,
       openedAt:Number(chosen.transaction.purchase_time||chosen.transaction.transaction_time||meta.submittedAt),
-      status:"OPEN",ticksAfterEntry:0,closeRequested:false,closeWhenSellable:false,
+      status:"OPEN",statAtBuyConfirmation:getAlgoTracker(meta.rate,meta.symbol)?.currentCount??null,
+      latestObservedStat:getAlgoTracker(meta.rate,meta.symbol)?.currentCount??null,
+      ticksAfterEntry:0,closeRequested:false,closeWhenSellable:false,
       lastProfit:null,subscriptionId:null,statementRecovered:true
     };
     if(!algoContractsById[contractId]){
@@ -3933,9 +3979,12 @@ function handleAlgoTradingMessage(message){
     }
     const record={
       contractId,rate:buyMeta.rate,symbol:buyMeta.symbol,accountId:buyMeta.accountId,
-      stake:buyMeta.stake,watchStat:buyMeta.watchStat,signalCount:buyMeta.signalCount,
-      openedAt:Date.now(),status:"OPEN",ticksAfterEntry:0,closeRequested:false,
-      closeWhenSellable:false,lastProfit:null,subscriptionId:null
+      stake:buyMeta.stake,watchStat:buyMeta.watchStat,triggerStat:buyMeta.triggerStat??buyMeta.watchStat,
+      signalCount:buyMeta.signalCount,preEntryCount:buyMeta.preEntryCount??buyMeta.signalCount,
+      sequenceNumber:buyMeta.sequenceNumber,openedAt:Date.now(),status:"OPEN",
+      statAtBuyConfirmation:getAlgoTracker(buyMeta.rate,buyMeta.symbol)?.currentCount??null,
+      latestObservedStat:getAlgoTracker(buyMeta.rate,buyMeta.symbol)?.currentCount??null,
+      ticksAfterEntry:0,closeRequested:false,closeWhenSellable:false,lastProfit:null,subscriptionId:null
     };
     algoContractsById[contractId]=record;saveAlgoContractRecords();
     let tracker=getAlgoTracker(buyMeta.rate,buyMeta.symbol);
@@ -4266,8 +4315,10 @@ function startAccumulatorAlgo(){
   saveAlgoMoneyManagement();renderAlgoMoneyStatus();
   algoTrackers=new Map();algoEvents=[];algoPendingStake=0;algoRunning=true;startAlgoBalanceRefresh();
   symbols.forEach(symbol=>rates.forEach(rate=>{
-    const tracker=engine.createTracker({symbol,growthRate:rate}),saved=nativeStatsByKey[nativeStatsKey(symbol,rate)]||{};
-    if(Array.isArray(saved.history)&&saved.history.length)tracker.seedFromCompletedStat(Number(saved.history[0]));
+    // Never seed a live strategy from persisted history: it may be stale or
+    // unrelated to the immediately preceding run. Observe a full completed
+    // run after Start, save its stat, then watch the following run for a match.
+    const tracker=engine.createTracker({symbol,growthRate:rate});
     algoTrackers.set(algoTrackerKey(symbol,rate),tracker);
   }));
   startAlgoStatsWatch();
@@ -4404,7 +4455,8 @@ function renderTransactionHistory(){
   list.replaceChildren();
   if(!rows.length){const empty=document.createElement("div");empty.className="history-empty";empty.textContent="Completed contracts will appear here.";list.append(empty);return;}
   rows.forEach(item=>{
-    const card=document.createElement("article");card.className="transaction-history-card "+(Number(item.pnl)>0?"is-profit":Number(item.pnl)<0?"is-loss":"");
+    const pnlNumber=item.pnl===null||item.pnl===undefined||item.pnl===""?NaN:Number(item.pnl);
+    const card=document.createElement("article");card.className="transaction-history-card "+(pnlNumber>0?"is-profit":pnlNumber<0?"is-loss":"");
     const code=String(item.currency||"").toUpperCase(),flag=currencyFlagCountry(code);
     const currency=item.currency?" "+item.currency:"";
     const top=document.createElement("div");top.className="history-card-top";
@@ -4414,7 +4466,7 @@ function renderTransactionHistory(){
     title.append(instrument,source);
     const pnl=document.createElement("div");pnl.className="history-pnl";
     if(flag){const img=document.createElement("img");img.className="history-currency-flag";img.src="https://hatscripts.github.io/circle-flags/flags/"+flag+".svg";img.alt=code;img.width=17;img.height=17;pnl.append(img);}
-    const pnlValue=document.createElement("span");pnlValue.textContent=(Number(item.pnl)>0?"+":"")+(Number.isFinite(Number(item.pnl))?Number(item.pnl).toFixed(2):"—")+currency;pnl.append(pnlValue);
+    const pnlValue=document.createElement("span");pnlValue.textContent=(pnlNumber>0?"+":"")+(Number.isFinite(pnlNumber)?pnlNumber.toFixed(2):"—")+currency;pnl.append(pnlValue);
     top.append(title,pnl);card.append(top);
     const compact=document.createElement("div");compact.className="history-compact";
     [["STAKE",(Number.isFinite(Number(item.stake))?Number(item.stake).toFixed(2):"—")+currency],["GROWTH",Number.isFinite(Number(item.rate))?(Number(item.rate)*100).toFixed(0)+"%":"—"]].forEach(([label,value])=>{const cell=document.createElement("span");cell.textContent=label+"  "+value;compact.append(cell);});
@@ -4428,6 +4480,24 @@ function renderTransactionHistory(){
       ["CONTRACT ID",String(item.contractId)]
     ];
     fields.forEach(([label,value],index)=>{const cell=document.createElement("div");cell.className="history-detail"+(index===4?" history-contract-id":"");const small=document.createElement("small");small.textContent=label;const strong=document.createElement("strong");strong.textContent=value;cell.append(small,strong);details.append(cell);});
+    if(item.source==="algo"){
+      [
+        ["SAVED WATCH STAT",item.watchStat??"—"],
+        ["MATCH / TRIGGER STAT",item.triggerStat??"—"],
+        ["PRE-ENTRY COUNT",item.signalCount??"—"],
+        ["STAT AT FIRST CONTRACT UPDATE",item.statAtEntry??"—"],
+        ["LAST OBSERVED STAT AT LOSS",item.lossStat??"—"],
+        ["ENTRY SPOT",item.entrySpot??"—"],
+        ["EXIT / LOSS SPOT",item.exitSpot??"—"],
+        ["LOSS TICK (AFTER ENTRY)",item.lossTick??"—"],
+        ["CONTRACT RESULT",item.contractStatus??"—"]
+      ].forEach(([label,value])=>{
+        const cell=document.createElement("div");cell.className="history-detail";
+        const small=document.createElement("small");small.textContent=label;
+        const strong=document.createElement("strong");strong.textContent=String(value);
+        cell.append(small,strong);details.append(cell);
+      });
+    }
     const toggle=document.createElement("button");toggle.type="button";toggle.className="history-expand";toggle.textContent="MORE DETAILS +";toggle.setAttribute("aria-expanded","false");
     toggle.addEventListener("click",()=>{const expanded=!details.hidden;details.hidden=expanded;toggle.textContent=expanded?"MORE DETAILS +":"LESS DETAILS −";toggle.setAttribute("aria-expanded",String(!expanded));card.classList.toggle("is-expanded",!expanded);});
     card.append(details,toggle);list.append(card);
