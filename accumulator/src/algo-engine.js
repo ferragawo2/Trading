@@ -247,7 +247,7 @@
           this.entryTarget = null;
           this.exitTarget = null;
           this.lastAction = 'Matching count passed without a timely buy; no late entry';
-          actions.push({ type: 'MISSED_ENTRY', observedStat: count });
+          actions.push({ type: 'MISSED_ENTRY', watchStat: this.watchStat, observedStat: count });
         }
       } else if (this.state === STATES.ARMED && this.watchStat !== null && count >= this.watchStat) {
         // An arm that has not yet submitted a buy is cancelled at the matching tick.
@@ -256,7 +256,7 @@
         this.entryTarget = null;
         this.exitTarget = null;
         this.lastAction = 'Unsubmitted entry cancelled: matching count arrived before the buy was sent';
-        actions.push({ type: 'CANCEL_ARMED_ENTRY', observedStat: count });
+        actions.push({ type: 'CANCEL_ARMED_ENTRY', watchStat: this.watchStat, observedStat: count });
       }
 
       this.lastCount = count;
