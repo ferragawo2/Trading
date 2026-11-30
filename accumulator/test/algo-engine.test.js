@@ -317,3 +317,27 @@ test('Accumulator tick_passed is the authoritative two-tick exit counter', () =>
   assert.equal(close[0].type, 'CLOSE_CONTRACT');
   assert.equal(close[0].ticksAfterEntry, 2);
 });
+
+
+test('a fresh tracker must observe a completed run before it can match or arm an entry', () => {
+  const tracker = trackerFor();
+
+  // The initial live count is not a saved Watch Stat and cannot trigger a buy.
+  assert.equal(tracker.snapshot().watchStat, null);
+  assert.deepEqual(tracker.observeCount(15, 'first-observed-run'), []);
+  assert.equal(tracker.snapshot().state, engine.STATES.OBSERVING);
+  assert.deepEqual(tracker.observeCount(16, 'first-observed-run'), []);
+  assert.equal(tracker.snapshot().state, engine.STATES.OBSERVING);
+
+  // Only when that observed run finishes is 16 saved as the Watch Stat.
+  tracker.observeCount(0, 'second-observed-run');
+  assert.equal(tracker.snapshot().watchStat, 16);
+  assert.equal(tracker.snapshot().state, engine.STATES.WAITING_FOR_MATCH);
+
+  // The following run must reach exactly the pre-entry count before arming.
+  assert.deepEqual(tracker.observeCount(14, 'second-observed-run'), []);
+  assert.equal(tracker.snapshot().state, engine.STATES.WAITING_FOR_MATCH);
+  assert.deepEqual(tracker.observeCount(15, 'second-observed-run').map(action => action.type), ['ARM_ENTRY']);
+  assert.equal(tracker.snapshot().state, engine.STATES.ARMED);
+  assert.equal(tracker.markBuySubmitted('fresh-cycle-buy'), true);
+});
