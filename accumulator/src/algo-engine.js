@@ -298,9 +298,17 @@
         ? NaN : Number(contract.entry_spot_time);
       const currentTime = contract.current_spot_time === null || contract.current_spot_time === undefined || contract.current_spot_time === ''
         ? NaN : Number(contract.current_spot_time);
+      const reportedTicks = contract.tick_passed === null || contract.tick_passed === undefined || contract.tick_passed === ''
+        ? NaN : Number(contract.tick_passed);
 
       if (Number.isFinite(entryTime)) this.entrySpotTime = entryTime;
-      if (Number.isFinite(currentTime)) {
+      // Deriv exposes tick_passed specifically for Accumulator contracts. Use
+      // this authoritative counter when present; spot-time deltas are only a
+      // fallback for older response shapes.
+      if (Number.isInteger(reportedTicks) && reportedTicks >= 0) {
+        this.ticksAfterEntry = Math.max(this.ticksAfterEntry, reportedTicks);
+        if (Number.isFinite(currentTime)) this.lastContractSpotTime = currentTime;
+      } else if (Number.isFinite(currentTime)) {
         if (this.entrySpotTime === null) {
           this.entrySpotTime = currentTime;
         } else if (currentTime > this.entrySpotTime && currentTime !== this.lastContractSpotTime) {
