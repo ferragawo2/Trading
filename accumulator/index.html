@@ -3688,7 +3688,12 @@ function handleAlgoContractUpdate(contract,message){
   if(entryTime!==null&&entryTime!==undefined&&entryTime!==""&&Number.isFinite(Number(entryTime)))record.entrySpotTime=Number(entryTime);
   if(exitTime!==null&&exitTime!==undefined&&exitTime!==""&&Number.isFinite(Number(exitTime)))record.exitSpotTime=Number(exitTime);
   if(contract.tick_passed!==null&&contract.tick_passed!==undefined&&contract.tick_passed!==""&&Number.isInteger(Number(contract.tick_passed)))record.tickPassed=Number(contract.tick_passed);
-  if(Array.isArray(contract.tick_stream))record.tickStreamLength=contract.tick_stream.length;
+  if(Array.isArray(contract.tick_stream)){
+    record.tickStreamLength=contract.tick_stream.length;
+    const firstTick=contract.tick_stream[0],lastTick=contract.tick_stream[contract.tick_stream.length-1];
+    if(firstTick?.tick!==null&&firstTick?.tick!==undefined)record.entryTickValue=String(firstTick.tick);
+    if(lastTick?.tick!==null&&lastTick?.tick!==undefined)record.latestContractTickValue=String(lastTick.tick);
+  }
   if(!Number.isInteger(record.statAtEntry)&&Number.isInteger(tracker.currentCount))record.statAtEntry=tracker.currentCount;
   if(Number.isInteger(tracker.currentCount))record.latestObservedStat=tracker.currentCount;
   const snap=tracker.snapshot();
@@ -3719,6 +3724,9 @@ function handleAlgoContractUpdate(contract,message){
       lossTick:(String(contract.status||"").toLowerCase()==="lost"||Number(settledProfit)<0)
         ?(Number.isInteger(record.tickPassed)?record.tickPassed:record.ticksAfterEntry):null,
       entrySpot:record.entrySpot??null,exitSpot:record.exitSpot??null,
+      entryTickValue:record.entryTickValue??record.entrySpot??null,
+      lossTickValue:(String(contract.status||"").toLowerCase()==="lost"||Number(settledProfit)<0)
+        ?(record.latestContractTickValue??record.exitSpot??null):null,
       entrySpotTime:record.entrySpotTime??null,exitSpotTime:record.exitSpotTime??null,
       contractStatus:contract.status||record.status,
       timeLabel:new Date(Number(contract.date_start??(record.openedAt?record.openedAt/1000:Date.now()/1000))*1000).toLocaleString()
@@ -4488,8 +4496,10 @@ function renderTransactionHistory(){
         ["STAT AT FIRST CONTRACT UPDATE",item.statAtEntry??"—"],
         ["LAST OBSERVED STAT AT LOSS",item.lossStat??"—"],
         ["ENTRY SPOT",item.entrySpot??"—"],
+        ["ENTRY TICK VALUE",item.entryTickValue??"—"],
         ["EXIT / LOSS SPOT",item.exitSpot??"—"],
-        ["LOSS TICK (AFTER ENTRY)",item.lossTick??"—"],
+        ["LOSS TICK VALUE",item.lossTickValue??"—"],
+        ["LOSS TICK NUMBER (AFTER ENTRY)",item.lossTick??"—"],
         ["CONTRACT RESULT",item.contractStatus??"—"]
       ].forEach(([label,value])=>{
         const cell=document.createElement("div");cell.className="history-detail";
