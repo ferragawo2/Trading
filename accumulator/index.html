@@ -2041,11 +2041,15 @@ function checkAlgoStatsReadiness(){
   if(!algoRunning||!algoConfig||algoStatsGateReady)return algoStatsGateReady;
   const expectedSymbols=algoScopeSymbols(),expectedRates=algoConfig.rates||[];
   if(!expectedSymbols.length||!expectedRates.length)return false;
-  for(const symbol of expectedSymbols){
-    for(const rate of expectedRates){
-      const stat=nativeStatsByKey[nativeStatsKey(symbol,rate)];
-      if(!stat||!Number.isFinite(Number(stat.updatedAt))||Number(stat.updatedAt)<algoStatsGateStartedAt)return false;
-    }
+  const total=expectedSymbols.length*expectedRates.length;
+  let readyCount=0;
+  expectedSymbols.forEach(symbol=>expectedRates.forEach(rate=>{
+    const stat=nativeStatsByKey[nativeStatsKey(symbol,rate)];
+    if(stat&&Number.isFinite(Number(stat.updatedAt))&&Number(stat.updatedAt)>=algoStatsGateStartedAt)readyCount++;
+  }));
+  if(readyCount<total){
+    $("algoLiveText").textContent="WAITING FOR COMPLETE LIVE STATS · "+readyCount+"/"+total+" streams ready. No trades will open yet.";
+    return false;
   }
   // Seed every tracker from its first fresh live value without processing
   // historical movement or creating an entry during the warm-up period.
@@ -2055,7 +2059,6 @@ function checkAlgoStatsReadiness(){
     if(tracker&&stat&&Number.isInteger(Number(stat.current)))tracker.observeCount(Number(stat.current));
   }));
   algoStatsGateReady=true;
-  const total=expectedSymbols.length*expectedRates.length;
   $("algoLiveText").textContent="ALL LIVE STATS READY · "+total+" instrument/growth streams verified. Watching for valid entries.";
   algoLog("Startup gate passed · all "+expectedSymbols.length+" instrument(s) have live Stats for "+expectedRates.map(rate=>Math.round(rate*100)+"%").join(", ")+". Trading signals are now enabled.");
   renderAlgoDashboard();
