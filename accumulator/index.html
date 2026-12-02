@@ -1599,6 +1599,7 @@ let algoScrollBusyUntil=0,algoRenderDeferred=false,algoScrollRenderTimer=null,al
 let algoStartAwaitingBalance=false,algoStartBalanceRequestId=null,algoStartBalanceAccountId=null,algoStartBalanceTimer=null;
 let algoSessionProfit=0,algoHasRun=false;
 let algoStatsWatchActive=false,algoStatsWatchGeneration=0,algoStatsWatchTimer=null,algoStatsWatchdogTimer=null,algoStatsWatchQueue=[];
+let algoStatsGateReady=false,algoStatsGateStartedAt=0;
 // Keep the Deriv native Stats subscription queue paced, but isolate failures
 // to the affected instrument/growth-rate stream. A single rejected proposal
 // must never pause every other tracker.
@@ -2036,6 +2037,30 @@ const nativeStatsByKey={};
 function loadNativeStats(){try{const saved=JSON.parse(localStorage.getItem(DERIV_STATS_STORAGE_KEY)||"{}");if(saved&&typeof saved==="object")Object.assign(nativeStatsByKey,saved);}catch(e){console.warn("Could not load saved Deriv Stats history",e);}}
 function saveNativeStats(){try{localStorage.setItem(DERIV_STATS_STORAGE_KEY,JSON.stringify(nativeStatsByKey));}catch(e){console.warn("Could not save Deriv Stats history",e);}}
 function nativeStatsKey(symbol,rate){return symbol+"|"+Number(rate).toFixed(2);}
+function checkAlgoStatsReadiness(){
+  if(!algoRunning||!algoConfig||algoStatsGateReady)return algoStatsGateReady;
+  const expectedSymbols=algoScopeSymbols(),expectedRates=algoConfig.rates||[];
+  if(!expectedSymbols.length||!expectedRates.length)return false;
+  for(const symbol of expectedSymbols){
+    for(const rate of expectedRates){
+      const stat=nativeStatsByKey[nativeStatsKey(symbol,rate)];
+      if(!stat||!Number.isFinite(Number(stat.updatedAt))||Number(stat.updatedAt)<algoStatsGateStartedAt)return false;
+    }
+  }
+  // Seed every tracker from its first fresh live value without processing
+  // historical movement or creating an entry during the warm-up period.
+  expectedSymbols.forEach(symbol=>expectedRates.forEach(rate=>{
+    const stat=nativeStatsByKey[nativeStatsKey(symbol,rate)];
+    const tracker=getAlgoTracker(rate,symbol);
+    if(tracker&&stat&&Number.isInteger(Number(stat.current)))tracker.observeCount(Number(stat.current));
+  }));
+  algoStatsGateReady=true;
+  const total=expectedSymbols.length*expectedRates.length;
+  $("algoLiveText").textContent="ALL LIVE STATS READY · "+total+" instrument/growth streams verified. Watching for valid entries.";
+  algoLog("Startup gate passed · all "+expectedSymbols.length+" instrument(s) have live Stats for "+expectedRates.map(rate=>Math.round(rate*100)+"%").join(", ")+". Trading signals are now enabled.");
+  renderAlgoDashboard();
+  return true;
+}
 function updateNativeStats(symbol,rate,raw){
   if(!Array.isArray(raw))return;
   const values=raw.map(value=>{if(typeof value==="number")return value;if(typeof value==="string"&&value.trim()!=="")return Number(value);return NaN;}).filter(value=>Number.isInteger(value)&&value>=0);
@@ -2055,6 +2080,8 @@ function updateNativeStats(symbol,rate,raw){
   nativeStatsByKey[key]={current,history:history.slice(0,100),updatedAt:Date.now()};
   saveNativeStats();
   if(algoRunning&&algoConfig&&isAlgoSymbolAllowed(symbol)){
+    if(!algoStatsGateReady){checkAlgoStatsReadiness();scheduleAlgoDashboardRender();}
+    else {
     const tracker=getAlgoTracker(rate,symbol);
     if(tracker){
       const actions=tracker.observeCount(current);
@@ -2065,6 +2092,7 @@ function updateNativeStats(symbol,rate,raw){
       }
       handleAlgoTrackerActions(Number(rate),actions,symbol);
       scheduleAlgoDashboardRender();
+    }
     }
   }
   if(symbol===selectedSymbol&&Number($("tradeGrowth")?.value||0.01)===Number(rate))renderNativeStats();
@@ -4330,7 +4358,7 @@ function startAccumulatorAlgo(){
     algoMoneyManagement.currentStake=Math.max(0.35,Number(algoMoneyManagement.currentStake)||stake);
   }
   saveAlgoMoneyManagement();renderAlgoMoneyStatus();
-  algoTrackers=new Map();algoEvents=[];algoPendingStake=0;algoRunning=true;startAlgoBalanceRefresh();
+  algoTrackers=new Map();algoEvents=[];algoPendingStake=0;algoStatsGateReady=false;algoStatsGateStartedAt=Date.now();algoRunning=true;startAlgoBalanceRefresh();
   symbols.forEach(symbol=>rates.forEach(rate=>{
     // Never seed a live strategy from persisted history: it may be stale or
     // unrelated to the immediately preceding run. Observe a full completed
@@ -4339,12 +4367,13 @@ function startAccumulatorAlgo(){
     algoTrackers.set(algoTrackerKey(symbol,rate),tracker);
   }));
   startAlgoStatsWatch();
-  algoLog((scope==="all"?"Watch All started across "+symbols.length+" instruments":"Algo started on "+selectedSymbol)+" · "+(aggressive?"Aggressive · 1%–5%":"Normal · 1%–4%")+" · "+stake.toFixed(2)+" "+activeTradeAccount.currency);
+  $("algoLiveText").textContent="WAITING FOR COMPLETE LIVE STATS · 0/"+(symbols.length*rates.length)+" streams ready. No trades will open until every required instrument and growth rate is live.";
+  algoLog((scope==="all"?"Watch All started across "+symbols.length+" instruments":"Algo started on "+selectedSymbol)+" · waiting for all "+(aggressive?"1%–5%":"1%–4%")+" Stats streams before enabling entries · "+stake.toFixed(2)+" "+activeTradeAccount.currency);
   renderAlgoDashboard();
 }
 function stopAccumulatorAlgo(reason){
   if(!algoRunning){renderAlgoDashboard();return;}
-  algoRunning=false;stopAlgoBalanceRefresh();stopAlgoStatsWatch();forgetAllAlgoQuotes();
+  algoRunning=false;algoStatsGateReady=false;algoStatsGateStartedAt=0;stopAlgoBalanceRefresh();stopAlgoStatsWatch();forgetAllAlgoQuotes();
   algoTrackers.forEach(tracker=>tracker.pause(reason||"New entries paused by user; open trades remain monitored"));
   algoLog("New entries paused. Any submitted buys and open contracts remain under Deriv monitoring.");
   renderAlgoDashboard();
