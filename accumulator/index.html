@@ -2895,7 +2895,7 @@ function scheduleTradingReconnect(reason){
     if(tradingSocket&&[WebSocket.OPEN,WebSocket.CONNECTING].includes(tradingSocket.readyState))return;
     tradingReconnectInFlight=true;
     try{await connectTradeAccount(accountId);}
-    finally{tradingReconnectInFlight=false;}
+    finally{tradingReconnectInFlight=false;if((!tradingSocket||tradingSocket.readyState!==WebSocket.OPEN)&&algoNeedsTradingConnection())scheduleTradingReconnect("Authenticated reconnect did not complete; retrying.");}
   },delay);
 }
 function startAlgoContractRecovery(){
