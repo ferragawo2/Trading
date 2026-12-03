@@ -2083,19 +2083,22 @@ function updateNativeStats(symbol,rate,raw){
   nativeStatsByKey[key]={current,history:history.slice(0,100),updatedAt:Date.now()};
   saveNativeStats();
   if(algoRunning&&algoConfig&&isAlgoSymbolAllowed(symbol)){
-    if(!algoStatsGateReady){checkAlgoStatsReadiness();scheduleAlgoDashboardRender();}
-    else {
     const tracker=getAlgoTracker(rate,symbol);
     if(tracker){
+      // Keep every live count moving during warm-up, but discard all strategy
+      // actions until the complete required Stats matrix has arrived.
       const actions=tracker.observeCount(current);
       if(tracker.contractId&&algoContractsById[String(tracker.contractId)]){
         const record=algoContractsById[String(tracker.contractId)];
         record.latestObservedStat=current;
         record.latestObservedStatAt=Date.now();
       }
-      handleAlgoTrackerActions(Number(rate),actions,symbol);
+      if(!algoStatsGateReady){
+        checkAlgoStatsReadiness();
+      }else{
+        handleAlgoTrackerActions(Number(rate),actions,symbol);
+      }
       scheduleAlgoDashboardRender();
-    }
     }
   }
   if(symbol===selectedSymbol&&Number($("tradeGrowth")?.value||0.01)===Number(rate))renderNativeStats();
