@@ -1592,6 +1592,7 @@ const statsSockets=Object.create(null);let statsReqId=500000,statsManualClose=fa
 let derivAccounts=[], tradingSocket=null, tradingReqId=10000, tradingPending={}, activeTradeAccount=null, currentTradeProposal=null, activeContractId=null, tradeBalance=null, tradeBalanceUpdatedAt=0, latestTradeQuoteReqId=null, latestTradeQuoteContext=null, tradeQuoteDebounce=null, tpCloseRequested=false;
 const ALGO_CONTRACTS_STORAGE_KEY="deriv_accumulator_algo_contracts_v1", ALGO_PENDING_STORAGE_KEY="deriv_accumulator_algo_pending_v1", ALGO_QUOTE_MAX_AGE_MS=6000;
 let algoRunning=false,algoConfig=null,algoScopeMode="selected",algoTrackers=new Map(),algoPendingStake=0,algoEvents=[],algoBalanceRefreshTimer=null,algoBalanceRefreshRequestId=null,algoBalanceRefreshRequestedAt=0,algoMoneyManagement=null;
+let tradingReconnectTimer=null,tradingReconnectDelay=1500,tradingReconnectInFlight=false,algoContractRecoveryTimer=null;
 const ALGO_MONEY_STORAGE_KEY="deriv_accumulator_algo_money_v1";
 const TRANSACTION_HISTORY_STORAGE_KEY="deriv_accumulator_transaction_history_v1";
 let transactionHistoryReturnTab="manual";
@@ -2876,6 +2877,45 @@ function tradeSend(payload,kind){
   }else tradingSocket.send(JSON.stringify({...payload,req_id:id}));
   return id;
 }
+function algoNeedsTradingConnection(){
+  return !!(algoRunning||algoOpenContractCount()>0||algoPendingBuyCount()>0||
+    Object.values(algoContractsById).some(record=>record&&record.status==="OPEN"&&!record.settlementSeen));
+}
+function scheduleTradingReconnect(reason){
+  if(!activeTradeAccount||!algoNeedsTradingConnection()||tradingReconnectTimer||tradingReconnectInFlight)return;
+  const accountId=String(activeTradeAccount.account_id);
+  const delay=tradingReconnectDelay;
+  tradingReconnectDelay=Math.min(20000,tradingReconnectDelay*2);
+  $("tradeConnectionState").textContent="RECONNECTING · "+Math.ceil(delay/1000)+"s";
+  $("tradeMessage").textContent=reason||"Authenticated connection interrupted; reconnecting to recover open contracts.";
+  algoLog("Trading connection interrupted · preserving open contracts and retrying authenticated connection in "+Math.ceil(delay/1000)+"s.");
+  tradingReconnectTimer=setTimeout(async()=>{
+    tradingReconnectTimer=null;
+    if(!activeTradeAccount||String(activeTradeAccount.account_id)!==accountId||!algoNeedsTradingConnection())return;
+    if(tradingSocket&&[WebSocket.OPEN,WebSocket.CONNECTING].includes(tradingSocket.readyState))return;
+    tradingReconnectInFlight=true;
+    try{await connectTradeAccount(accountId);}
+    finally{tradingReconnectInFlight=false;}
+  },delay);
+}
+function startAlgoContractRecovery(){
+  if(algoContractRecoveryTimer)clearInterval(algoContractRecoveryTimer);
+  algoContractRecoveryTimer=setInterval(()=>{
+    if(!activeTradeAccount||!tradingSocket||tradingSocket.readyState!==WebSocket.OPEN)return;
+    Object.values(algoContractsById).forEach(record=>{
+      if(!record||String(record.accountId)!==String(activeTradeAccount.account_id)||record.settlementSeen)return;
+      const status=String(record.status||"").toLowerCase();
+      if(["won","lost","sold","expired","settled"].includes(status))return;
+      const tracker=getAlgoTracker(record.rate,record.symbol);
+      const snap=tracker?.snapshot();
+      const ticks=Number(snap?.ticksAfterEntry??record.ticksAfterEntry??0);
+      if((record.closeWhenSellable||snap?.closeWhenSellable||ticks>=2)&&!record.closeAcknowledged){
+        record.closeRequested=false;
+        requestAlgoSell(record.contractId,record.rate,record.symbol);
+      }
+    });
+  },1200);
+}
 async function connectTradeAccount(accountId){
   const account=derivAccounts.find(a=>a.account_id===accountId);if(!account)return;
   if(algoStartBalanceTimer)clearTimeout(algoStartBalanceTimer);algoStartBalanceTimer=null;algoStartAwaitingBalance=false;algoStartBalanceRequestId=null;algoStartBalanceAccountId=null;
@@ -2906,7 +2946,7 @@ async function connectTradeAccount(accountId){
     const response=await fetch(OAUTH_API+"/api/account/otp",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+sid},body:JSON.stringify({account_id:accountId})});
     const data=await response.json();if(!response.ok||!data.ws_url)throw new Error(data.error||"Could not authorize this Deriv account.");
     const socket=new WebSocket(data.ws_url);tradingSocket=socket;
-    socket.onopen=()=>{if(tradingSocket!==socket)return;$("tradeConnectionState").textContent=(account.is_virtual?"Demo":"Real")+" · Connected";$("tradeMessage").textContent="Authenticated to "+(account.is_virtual?"demo":"real")+" account.";$("getTradeQuote").disabled=false;try{tradeSend({balance:1,subscribe:1},"balance")}catch(e){$("tradeMessage").textContent=e.message}restoreAlgoContractsForAccount(account.account_id);renderAlgoDashboard();if(selectedSymbol&&marketBySymbol[selectedSymbol])requestTradeQuote()};
+    socket.onopen=()=>{if(tradingSocket!==socket)return;tradingReconnectDelay=1500;if(tradingReconnectTimer){clearTimeout(tradingReconnectTimer);tradingReconnectTimer=null;}$("tradeConnectionState").textContent=(account.is_virtual?"Demo":"Real")+" · Connected";$("tradeMessage").textContent="Authenticated to "+(account.is_virtual?"demo":"real")+" account.";$("getTradeQuote").disabled=false;try{tradeSend({balance:1,subscribe:1},"balance")}catch(e){$("tradeMessage").textContent=e.message}restoreAlgoContractsForAccount(account.account_id);renderAlgoDashboard();if(selectedSymbol&&marketBySymbol[selectedSymbol])requestTradeQuote()};
     socket.onmessage=event=>{
       let m;try{m=JSON.parse(event.data)}catch{return}
       const kind=tradingPending[m.req_id];delete tradingPending[m.req_id];
@@ -3020,8 +3060,8 @@ async function connectTradeAccount(accountId){
       }
     };
     socket.onerror=()=>{$("tradeConnectionState").textContent="Trading connection error";$("tradeMessage").textContent="Could not maintain authenticated Deriv connection."};
-    socket.onclose=()=>{if(tradingSocket===socket){if(algoRunning)stopAccumulatorAlgo("Trading connection lost; new entries paused while open contracts are reconciled after reconnect.");tradingSocket=null;$("tradeConnectionState").textContent="Account disconnected";$("getTradeQuote").disabled=true;$("confirmTradeBuy").disabled=true;renderAlgoDashboard()}};
-  }catch(e){$("tradeConnectionState").textContent="Not connected";$("tradeMessage").textContent=e.message}
+    socket.onclose=()=>{if(tradingSocket===socket){tradingSocket=null;$("tradeConnectionState").textContent="DISCONNECTED · RECOVERING";$("getTradeQuote").disabled=true;$("confirmTradeBuy").disabled=true;algoLog("Authenticated trading socket closed · Algo state and contract records preserved; waiting to reconnect.");renderAlgoDashboard();scheduleTradingReconnect("Deriv connection lost. Existing contracts remain on Deriv; reconnecting to restore monitoring and early-close control.");}};
+  }catch(e){$("tradeConnectionState").textContent="RECONNECTING · AUTH FAILED";$("tradeMessage").textContent=e.message;if(algoNeedsTradingConnection())scheduleTradingReconnect("Reconnection attempt failed: "+e.message);}
 }
 
 function algoRateKey(rate){return Number(rate).toFixed(2);}
@@ -4085,6 +4125,12 @@ function restoreAlgoContractsForAccount(accountId){
   });
   recalculateAlgoReservedStake();
   reconcilePendingAlgoOrders(accountId);
+  startAlgoContractRecovery();
+  Object.values(algoContractsById).filter(record=>String(record.accountId)===String(accountId)&&!record.settlementSeen).forEach(record=>{
+    const tracker=getAlgoTracker(record.rate,record.symbol);const ticks=Number(tracker?.snapshot()?.ticksAfterEntry??record.ticksAfterEntry??0);
+    if(record.closeWhenSellable||ticks>=2){record.closeRequested=false;requestAlgoSell(record.contractId,record.rate,record.symbol);}
+  });
+  algoLog("Contract recovery complete · restored monitoring for "+Object.values(algoContractsById).filter(record=>String(record.accountId)===String(accountId)&&!record.settlementSeen).length+" unsettled contract(s).");
   renderAlgoDashboard();
 }
 function renderAlgoStatsGrid(rates){
