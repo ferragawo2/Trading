@@ -2909,9 +2909,9 @@ function startAlgoContractRecovery(){
       const tracker=getAlgoTracker(record.rate,record.symbol);
       const snap=tracker?.snapshot();
       const ticks=Number(snap?.ticksAfterEntry??record.ticksAfterEntry??0);
-      if((record.closeWhenSellable||snap?.closeWhenSellable||ticks>=2)&&!record.closeAcknowledged){
-        record.closeRequested=false;
-        requestAlgoSell(record.contractId,record.rate,record.symbol);
+      if((record.closeWhenSellable||snap?.closeWhenSellable||ticks>=2)&&record.isValidToSell===true&&!record.closeAcknowledged){
+        const hasLiveRequest=Object.values(algoSellRequests).some(request=>String(request.contractId)===String(record.contractId));
+        if(!hasLiveRequest){record.closeRequested=false;requestAlgoSell(record.contractId,record.rate,record.symbol);}
       }
     });
   },1200);
@@ -3718,6 +3718,11 @@ function requestAlgoSell(contractId,rate,symbol){
   if(!id||!record||!tracker||!activeTradeAccount||
      activeTradeAccount.account_id!==record.accountId||
      !tradingSocket||tradingSocket.readyState!==WebSocket.OPEN)return false;
+  if(record.isValidToSell!==true){
+    record.closeWhenSellable=true;
+    saveAlgoContractRecords();
+    return false;
+  }
   if(Object.values(algoSellRequests).some(request=>request.contractId===id))return true;
   try{
     const requestId=tradeSend({sell:Number(id),price:0},"algo-sell");
@@ -3771,6 +3776,8 @@ function handleAlgoContractUpdate(contract,message){
   if(entryTime!==null&&entryTime!==undefined&&entryTime!==""&&Number.isFinite(Number(entryTime)))record.entrySpotTime=Number(entryTime);
   if(exitTime!==null&&exitTime!==undefined&&exitTime!==""&&Number.isFinite(Number(exitTime)))record.exitSpotTime=Number(exitTime);
   if(contract.tick_passed!==null&&contract.tick_passed!==undefined&&contract.tick_passed!==""&&Number.isInteger(Number(contract.tick_passed)))record.tickPassed=Number(contract.tick_passed);
+  record.isValidToSell=contract.is_valid_to_sell===true||Number(contract.is_valid_to_sell)===1;
+  record.lastContractUpdateAt=Date.now();
   if(Array.isArray(contract.tick_stream)){
     record.tickStreamLength=contract.tick_stream.length;
     const firstTick=contract.tick_stream[0],lastTick=contract.tick_stream[contract.tick_stream.length-1];
@@ -4114,7 +4121,12 @@ function restoreAlgoContractsForAccount(accountId){
       tracker=window.DerivAccumulatorAlgoEngine.createTracker({symbol:record.symbol,growthRate:Number(record.rate)});
       algoTrackers.set(algoTrackerKey(record.symbol,record.rate),tracker);
     }
-    record.closeRequested=false;
+    // A sell request from the lost socket cannot be assumed to have reached Deriv.
+    // Clear its stale request mapping so a live sellable update can safely retry it.
+    Object.keys(algoSellRequests).forEach(requestId=>{
+      if(String(algoSellRequests[requestId]?.contractId)===String(record.contractId))delete algoSellRequests[requestId];
+    });
+    record.closeRequested=false;record.closeAcknowledged=false;
     tracker.restoreContract(record);
     subscribeAlgoContract(record);
   });
@@ -4126,10 +4138,8 @@ function restoreAlgoContractsForAccount(accountId){
   recalculateAlgoReservedStake();
   reconcilePendingAlgoOrders(accountId);
   startAlgoContractRecovery();
-  Object.values(algoContractsById).filter(record=>String(record.accountId)===String(accountId)&&!record.settlementSeen).forEach(record=>{
-    const tracker=getAlgoTracker(record.rate,record.symbol);const ticks=Number(tracker?.snapshot()?.ticksAfterEntry??record.ticksAfterEntry??0);
-    if(record.closeWhenSellable||ticks>=2){record.closeRequested=false;requestAlgoSell(record.contractId,record.rate,record.symbol);}
-  });
+  // The live subscription response is authoritative for sellability. The recovery
+  // loop retries only after Deriv confirms is_valid_to_sell on the restored contract.
   algoLog("Contract recovery complete · restored monitoring for "+Object.values(algoContractsById).filter(record=>String(record.accountId)===String(accountId)&&!record.settlementSeen).length+" unsettled contract(s).");
   renderAlgoDashboard();
 }
